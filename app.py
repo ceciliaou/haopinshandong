@@ -455,6 +455,12 @@ def ai_generate(product: str, features: str, platform: str, count: int = 3) -> l
     return [copy + ("" if "AI生成" in copy else "（AI生成）") for copy in copies]
 
 
+def _ai_error_message(exc: Exception) -> str:
+    if type(exc).__name__ == "AuthenticationError" or getattr(exc, "status_code", None) == 401:
+        return "API Key 无效或已失效（401），请更新 SILICONFLOW_API_KEY 后重启/Reboot"
+    return f"调用失败：{type(exc).__name__}"
+
+
 def build_generation(product: str, features: str, platform: str, use_ai: bool) -> dict:
     # 全部渠道：每个渠道各生成 1 条，共 4 条
     if platform == "all":
@@ -471,7 +477,7 @@ def build_generation(product: str, features: str, platform: str, use_ai: bool) -
                         ai_success += 1
                 except Exception as exc:  # 单个渠道失败不影响其他渠道
                     warnings.append(
-                        f"{engine.PLATFORMS[channel]['name']} AI 生成失败，已回退本地：{type(exc).__name__}"
+                        f"{engine.PLATFORMS[channel]['name']} AI 生成失败，已回退本地：{_ai_error_message(exc)}"
                     )
             if not channel_copies:
                 channel_copies = engine.generate_local(product, features, channel, count=1)
@@ -494,7 +500,7 @@ def build_generation(product: str, features: str, platform: str, use_ai: bool) -
         try:
             copies = ai_generate(product, features, platform)
         except Exception as exc:  # 网络/额度/模型异常时回退本地
-            warning = f"AI 生成失败，已回退本地规则引擎：{type(exc).__name__}"
+            warning = f"AI 生成失败，已回退本地规则引擎：{_ai_error_message(exc)}"
     if not copies:
         mode = "本地规则引擎"
         copies = engine.generate_local(product, features, platform)
@@ -606,7 +612,7 @@ with st.sidebar:
     mode = st.radio("生成模式", mode_options, index=0, label_visibility="collapsed")
     if mode.startswith("AI"):
         if API_KEY:
-            st.success("已检测到 API Key，可调用 AI 增强。", icon="✅")
+            st.success("已检测到 API Key，生成时会校验调用是否成功。", icon="✅")
         else:
             st.info("未配置 SILICONFLOW_API_KEY，将自动使用本地引擎。", icon="ℹ️")
 
