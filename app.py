@@ -5,11 +5,15 @@
 """
 from __future__ import annotations
 
+import base64
 import html
+import json
 import os
 import re
 import textwrap
 from pathlib import Path
+from urllib import error as urlerror
+from urllib import request as urlrequest
 
 import streamlit as st
 
@@ -17,6 +21,7 @@ import content
 import content_gaps
 import engine
 import expander
+import poster
 
 # ---------------------------------------------------------------------------
 # 配置
@@ -30,7 +35,14 @@ st.set_page_config(
 )
 
 MODEL_NAME = "deepseek-ai/DeepSeek-V3.2"
+IMAGE_MODEL = os.getenv("SILICONFLOW_IMAGE_MODEL", "Kwai-Kolors/Kolors")
 BASE_URL = "https://api.siliconflow.cn/v1"
+IMAGE_SIZES = {
+    "xiaohongshu": "960x1280",
+    "douyin": "720x1280",
+    "gongzhonghao": "1024x1024",
+    "pengyouquan": "1024x1024",
+}
 PLATFORM_KEYS = list(engine.PLATFORMS.keys())
 GEN_PLATFORM_KEYS = PLATFORM_KEYS + ["all"]
 PLATFORM_LABELS = {key: f'{engine.PLATFORMS[key]["icon"]} {engine.PLATFORMS[key]["name"]}' for key in PLATFORM_KEYS}
@@ -461,6 +473,114 @@ def _ai_error_message(exc: Exception) -> str:
     return f"调用失败：{type(exc).__name__}"
 
 
+def _image_error_message(exc: Exception) -> str:
+    code = getattr(exc, "code", None)
+    if code == 401:
+        return "API Key 无效或已失效（401），请更新 SILICONFLOW_API_KEY 后重启/Reboot"
+    if code == 429:
+        return "图片额度不足或请求过快（429），请稍后再试"
+    if code:
+        return f"图片服务返回 HTTP {code}"
+    if isinstance(exc, urlerror.URLError):
+        return "图片服务连接失败，请检查网络"
+    return f"{type(exc).__name__}"
+
+
+def ai_generate_image(
+    product: str,
+    facts: str,
+    platform: str,
+    extra_prompt: str = "",
+) -> dict:
+    """调用 SiliconFlow 图片模型生成无文字背景图。
+
+    只生成画面，不生成图上文字/Logo/认证标识；文案由本地海报排版负责。
+    """
+    if not API_KEY:
+        raise RuntimeError("未配置 SILICONFLOW_API_KEY，无法使用 AI 生图")
+    image_size = IMAGE_SIZES.get(platform, "1024x1024")
+    safe_facts = str(facts or engine.PLATFORMS.get(platform, {}).get("name", "")).strip()
+    prompt = (
+        f"商业广告摄影画面，产品主体：{product}。"
+        f"可参考的真实卖点：{safe_facts}。"
+        "自然光、干净构图、真实产品质感、适合社交媒体广告，"
+        "不出现任何文字、数字、Logo、认证标志、价格牌、人物正脸；"
+        "不要改变产品种类和基本外观，不要编造包装或标签。"
+    )
+    if extra_prompt.strip():
+        prompt += f" 画面补充要求：{extra_prompt.strip()}"
+    payload = {
+        "model": IMAGE_MODEL,
+        "prompt": prompt,
+        "negative_prompt": "文字, 字母, 水印, Logo, 价格牌, 证书, 奖牌, 低清晰度, 模糊, 变形, 多余物体, 错误产品",
+        "image_size": image_size,
+        "num_inference_steps": 20,
+        "guidance_scale": 7.5,
+    }
+    request = urlrequest.Request(
+        f"{BASE_URL.rstrip('/')}/images/generations",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {API_KEY}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlrequest.urlopen(request, timeout=120) as response:
+            body = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        raise RuntimeError(_image_error_message(exc)) from exc
+
+    items = body.get("images") or body.get("data") or []
+    first = items[0] if items else None
+    image_url = ""
+    if isinstance(first, str) and first.startswith("http"):
+        image_url = first
+    elif isinstance(first, dict):
+        image_url = str(first.get("url", "") or "")
+    if image_url:
+        try:
+            with urlrequest.urlopen(image_url, timeout=60) as image_response:
+                raw = image_response.read()
+        except Exception as exc:
+            raise RuntimeError(f"图片下载失败：{_image_error_message(exc)}") from exc
+    elif isinstance(first, dict) and (first.get("b64_json") or first.get("base64")):
+        raw = base64.b64decode(first.get("b64_json") or first.get("base64"))
+    else:
+        raise RuntimeError("图片服务未返回可用图片")
+    if raw.startswith(b"\xff\xd8"):
+        mime, ext = "image/jpeg", "jpg"
+    else:
+        mime, ext = "image/png", "png"
+    return {
+        "bytes": raw,
+        "mime": mime,
+        "ext": ext,
+        "prompt": prompt,
+        "model": IMAGE_MODEL,
+        "size": image_size,
+    }
+
+
+@st.cache_data(show_spinner=False, max_entries=48)
+def _poster_cached(
+    product: str,
+    copy: str,
+    platform: str,
+    facts: tuple[str, ...],
+    template: str,
+    price: str,
+    brand: str,
+    background: bytes | None = None,
+) -> dict:
+    """广告图排版结果缓存：同参数复用，避免重复渲染。"""
+    return poster.build_poster(
+        product, copy, platform, facts=list(facts), template=template,
+        price=price, brand=brand, background=background,
+    )
+
+
 def build_generation(product: str, features: str, platform: str, use_ai: bool) -> dict:
     # 全部渠道：每个渠道各生成 1 条，共 4 条
     if platform == "all":
@@ -535,6 +655,15 @@ def render_copy_card(index: int, item: dict, platform: str) -> None:
                     f"- **{violation['word']}**（{engine.SEVERITY_LABEL[violation['severity']]}，"
                     f"{violation['category']}）：{violation['suggest']}"
                 )
+    if st.button("以此条出广告图", key=f"to_poster_{index}", use_container_width=True):
+        st.session_state["poster_text"] = item["text"]
+        st.session_state["poster_facts"] = "\n".join(
+            [seg for seg in re.split(r"[，,。；;\n]+", st.session_state["features"]) if seg.strip()][:3]
+        )
+        st.session_state["poster_result"] = None
+        st.session_state["poster_batch"] = None
+        st.session_state["nav_target"] = NAV_POSTER
+        st.rerun()
 
 
 def render_risk_result(result: dict) -> None:
@@ -580,6 +709,11 @@ for key, value in {
     "features": "脆甜多汁，产地直发，果园现摘现发，果径 80mm 以上，坏果包赔。",
     "platform": "xiaohongshu",
     "gen": None,
+    "poster_text": "",
+    "poster_facts": "",
+    "poster_price": "",
+    "poster_result": None,
+    "poster_batch": None,
     "audit_result": None,
     "gap_result": None,
 }.items():
@@ -690,8 +824,8 @@ block(
     """
 )
 
-NAV_OPTIONS = ["✍️ 智能生成", "📝 素材扩写", "🧭 方向补全", "🛡️ 合规预审", "📈 传播预判", "📦 作品说明"]
-NAV_GEN, NAV_EXPAND, NAV_GAP, NAV_AUDIT, NAV_PREDICT, NAV_ABOUT = NAV_OPTIONS
+NAV_OPTIONS = ["✍️ 智能生成", "📝 素材扩写", "🧭 方向补全", "🛡️ 合规预审", "📈 传播预判", "🖼️ 广告图生成", "📦 作品说明"]
+NAV_GEN, NAV_EXPAND, NAV_GAP, NAV_AUDIT, NAV_PREDICT, NAV_POSTER, NAV_ABOUT = NAV_OPTIONS
 if "nav_target" in st.session_state:
     st.session_state["nav_control"] = st.session_state.pop("nav_target")
 nav = st.segmented_control(
@@ -1296,7 +1430,205 @@ if nav == NAV_PREDICT:
                 st.markdown(f"- {item}")
 
 # ---------------------------------------------------------------------------
-# 6. 作品说明
+# 6. 广告图生成
+# ---------------------------------------------------------------------------
+
+if nav == NAV_POSTER:
+    block(
+        """
+        <div class="section-kicker">AD VISUAL</div>
+        <div class="section-title">文案定稿之后，出一张能直接发的广告图</div>
+        <div class="section-desc">图上文字全部来自你确认过的文案，模型不参与落字；尺寸按渠道预设，高危表述先拦后出图。</div>
+        """
+    )
+    gen = st.session_state.get("gen")
+    if gen and gen.get("items"):
+        options = [f"第 {i} 条 · {item['text'][:18]}" for i, item in enumerate(gen["items"], 1)] + ["手动输入"]
+        picked = st.selectbox("文案来源", options, key="poster_source")
+        if picked != "手动输入" and st.session_state.get("poster_source_last") != picked:
+            st.session_state["poster_text"] = gen["items"][options.index(picked)]["text"]
+            st.session_state["poster_source_last"] = picked
+    if not st.session_state.get("poster_facts"):
+        st.session_state["poster_facts"] = "\n".join(
+            [seg for seg in re.split(r"[，,。；;\n]+", st.session_state["features"]) if seg.strip()][:3]
+        )
+
+    left, right = st.columns([1.02, 1])
+    with left:
+        poster_text = st.text_area("图上文案（会先过合规预审）", height=150, key="poster_text")
+        poster_facts = st.text_area("事实条（每行一条，最多取 3 条）", height=104, key="poster_facts")
+        template_key = st.radio(
+            "版式",
+            list(poster.TEMPLATES.keys()),
+            format_func=lambda key: poster.TEMPLATES[key]["label"],
+            horizontal=True,
+            key="poster_template",
+        )
+        st.caption(poster.TEMPLATES[template_key]["desc"])
+        poster_price = st.text_input("到手价（仅「价格促购」版式使用，可留空）", key="poster_price")
+        current_platform = st.session_state.get("platform", "xiaohongshu")
+        poster_platform = st.selectbox(
+            "出图尺寸",
+            PLATFORM_KEYS,
+            index=PLATFORM_KEYS.index(current_platform) if current_platform in PLATFORM_KEYS else 0,
+            format_func=lambda key: f'{PLATFORM_LABELS[key]} · {poster.SIZES[key][0]}×{poster.SIZES[key][1]}',
+            key="poster_platform",
+        )
+
+    audited = engine.audit(poster_text)
+    blocked = audited["counts"]["high"] > 0
+    with right:
+        block(
+            f"""
+            <style>
+              .stat-grid.narrow {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+              .stat-grid.narrow .value {{ font-size: 22px; }}
+            </style>
+            <div class="stat-grid narrow">
+              {stat("字数", f"{len(poster_text)} 字", "图上正文")}
+              {stat("合规分", f"{audited['score']}/100", audited["level_label"])}
+              {stat("高危命中", audited["counts"]["high"], ">0 则禁止出图")}
+              {stat("输出尺寸", poster.RATIOS[poster_platform], f"{poster.SIZES[poster_platform][0]}×{poster.SIZES[poster_platform][1]}")}
+            </div>
+            """
+        )
+        if blocked:
+            st.error("图上文案含高危表述，已阻止出图。请先在「合规预审」中按建议替换。")
+        else:
+            st.caption("图脚固定标注「示意图，以实物为准」，不生成证书、奖牌、检测报告等易被误读的元素。")
+
+    action_left, action_right = st.columns(2)
+    with action_left:
+        generate_poster = st.button(
+            "生成广告图",
+            type="primary",
+            use_container_width=True,
+            disabled=blocked or not poster_text.strip(),
+        )
+    with action_right:
+        generate_batch = st.button(
+            "四渠道一次出齐",
+            use_container_width=True,
+            disabled=blocked or not poster_text.strip(),
+        )
+
+    facts_tuple = tuple([line.strip() for line in poster_facts.splitlines() if line.strip()][:3])
+    if generate_poster:
+        try:
+            st.session_state["poster_result"] = _poster_cached(
+                st.session_state["product"], poster_text, poster_platform,
+                facts_tuple, template_key, poster_price.strip(), "好品山东",
+            )
+            st.session_state["poster_batch"] = None
+            st.session_state["poster_ai_meta"] = None
+        except poster.FontMissing as exc:
+            st.error(str(exc))
+    if generate_batch:
+        try:
+            made = [
+                _poster_cached(st.session_state["product"], poster_text, key, facts_tuple, template_key, poster_price.strip(), "好品山东")
+                for key in PLATFORM_KEYS
+            ]
+            st.session_state["poster_batch"] = {
+                "zip": poster.build_zip(made, prefix="haopin"),
+                "count": len(made),
+                "size": sum(len(item["png"]) for item in made),
+            }
+            st.session_state["poster_result"] = made[PLATFORM_KEYS.index(poster_platform)] if poster_platform in PLATFORM_KEYS else made[0]
+            st.session_state["poster_ai_meta"] = None
+        except poster.FontMissing as exc:
+            st.error(str(exc))
+
+    if mode.startswith("AI"):
+        st.divider()
+        block(
+            """
+            <div class="section-kicker">AI VISUAL</div>
+            <div class="section-title">AI 生成广告图</div>
+            <div class="section-desc">仅 AI 增强模式可用：AI 只生成无文字背景，图上文案由本地海报排版，避免错字和编造。</div>
+            """
+        )
+        if not API_KEY:
+            st.info("未配置 SILICONFLOW_API_KEY，AI 生图不可用；当前仍可使用上方本地海报。")
+        else:
+            ai_prompt = st.text_area(
+                "AI 画面补充说明（可选）",
+                height=80,
+                key="poster_ai_prompt",
+                placeholder="例如：果园清晨、自然光、木质桌面、干净背景……",
+            )
+            st.caption("AI 生图由 SiliconFlow 图片模型完成，只生成画面；不属于本地 0 API 能力。")
+            ai_disabled = blocked or not poster_text.strip()
+            if st.button(
+                "AI 生成广告图",
+                type="primary",
+                key="generate_ai_poster",
+                use_container_width=True,
+                disabled=ai_disabled,
+            ):
+                try:
+                    with st.spinner("正在生成 AI 背景并排版，可能需要几十秒..."):
+                        background = ai_generate_image(
+                            st.session_state["product"],
+                            poster_facts,
+                            poster_platform,
+                            ai_prompt,
+                        )
+                        result = _poster_cached(
+                            st.session_state["product"], poster_text, poster_platform,
+                            facts_tuple, template_key, poster_price.strip(), "好品山东",
+                            background=background["bytes"],
+                        )
+                    st.session_state["poster_result"] = result
+                    st.session_state["poster_batch"] = None
+                    st.session_state["poster_ai_meta"] = {
+                        "model": background["model"],
+                        "prompt": background["prompt"],
+                        "mime": background["mime"],
+                        "ext": background["ext"],
+                    }
+                except Exception as exc:
+                    st.error(f"AI 生图失败：{_image_error_message(exc)}")
+    else:
+        st.caption("AI 生图仅在侧边栏选择「AI 增强」并配置 Key 后可用；当前为本地模式。")
+
+    result = st.session_state.get("poster_result")
+    if result:
+        if result.get("warning"):
+            st.warning(result["warning"])
+        with st.expander("预览与下载", expanded=True):
+            st.image(result["png"], use_container_width=True)
+            st.caption(
+                f"版式：{poster.TEMPLATES[result['template']]['label']} · "
+                f"尺寸：{result['size'][0]}×{result['size'][1]} · "
+                f"正文：{result['chars']} 字 · 字号 {result['body_size']}px"
+                + ("（超出安全区已截断）" if result["truncated"] else "")
+            )
+            ai_meta = st.session_state.get("poster_ai_meta")
+            if ai_meta:
+                st.caption(
+                    f"AI 背景：{ai_meta['model']} · 图上文字由本地海报排版；AI 生图仅生成画面，请核对产品外观。"
+                )
+            st.download_button(
+                "下载 PNG",
+                data=result["png"],
+                file_name=f"好品山东_{result['platform']}_{result['key']}.png",
+                mime="image/png",
+                use_container_width=True,
+            )
+
+    batch = st.session_state.get("poster_batch")
+    if batch:
+        st.download_button(
+            f"下载全部 {batch['count']} 张（约 {round(batch['size'] / 1024)} KB）",
+            data=batch["zip"],
+            file_name="好品山东_广告图_四渠道.zip",
+            mime="application/zip",
+            use_container_width=True,
+        )
+
+# ---------------------------------------------------------------------------
+# 7. 作品说明
 # ---------------------------------------------------------------------------
 
 if nav == NAV_ABOUT:
