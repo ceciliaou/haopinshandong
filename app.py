@@ -23,6 +23,7 @@ import engine
 import expander
 import image_provider
 import marketing_plan
+import plan_ai
 import poster
 import prompting
 
@@ -45,8 +46,9 @@ PLATFORM_LABELS = {key: f'{engine.PLATFORMS[key]["icon"]} {engine.PLATFORMS[key]
 PLATFORM_LABELS["all"] = "🌐 全部渠道"
 
 
-def _load_env() -> None:
-    """读取 .env / .evn，不覆盖已经存在的环境变量，也不打印密钥。"""
+def _load_env() -> str:
+    """读取 .env / .evn，不覆盖已经存在的环境变量，也不打印密钥。返回命中的文件名。"""
+    used = ""
     for filename in (".env", ".evn"):
         path = Path(__file__).with_name(filename)
         if not path.exists():
@@ -60,7 +62,10 @@ def _load_env() -> None:
             if not line or line.startswith("#") or "=" not in line:
                 continue
             key, value = line.split("=", 1)
+            if key.strip() == "SILICONFLOW_API_KEY":
+                used = used or filename
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    return used
 
 
 def _streamlit_secret(name: str) -> str:
@@ -72,8 +77,12 @@ def _streamlit_secret(name: str) -> str:
         return ""
 
 
-_load_env()
+_ENV_FILE = _load_env()
 API_KEY = (os.getenv("SILICONFLOW_API_KEY", "") or _streamlit_secret("SILICONFLOW_API_KEY")).strip()
+API_KEY_SOURCE = (
+    f"{_ENV_FILE} 文件" if _ENV_FILE else ("Streamlit Secrets" if _streamlit_secret("SILICONFLOW_API_KEY") else "未配置")
+)
+API_KEY_MASK = (API_KEY[:6] + "…" + API_KEY[-4:]) if len(API_KEY) > 12 else ("未配置" if not API_KEY else "过短")
 
 # 图像服务独立配置：与文案模型解耦，可单独接入其它 AI
 IMAGE_PROVIDER = (
@@ -470,6 +479,36 @@ def ai_generate(product: str, features: str, platform: str, count: int = 3) -> l
     if not copies:
         raise RuntimeError("AI 返回为空或格式无法解析")
     return [copy + ("" if "AI生成" in copy else "（AI生成）") for copy in copies]
+
+
+def ai_plan_caller(messages: list[dict]) -> str:
+    """营销方案与智能生成共用同一个模型与密钥；只返回模型原文。"""
+    from openai import OpenAI
+
+    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
+    response = client.chat.completions.create(
+        model=MODEL_NAME,
+        messages=messages,
+        temperature=0.6,
+        max_tokens=3000,
+        timeout=90,
+    )
+    return (response.choices[0].message.content or "").strip()
+
+
+def ai_generate_plan(messages: list[dict]) -> str:
+    """营销方案专用：把 messages 交给同一文案模型，返回原文。"""
+    from openai import OpenAI
+
+    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
+    response = client.chat.completions.create(
+        model=MODEL_NAME,
+        messages=messages,
+        temperature=0.5,
+        max_tokens=2200,
+        timeout=90,
+    )
+    return (response.choices[0].message.content or "").strip()
 
 
 def _ai_error_message(exc: Exception) -> str:
@@ -1402,7 +1441,7 @@ if nav == NAV_PLAN:
         """
         <div class="section-kicker">MARKETING PLAN</div>
         <div class="section-title">把产品信息变成一份可执行的营销方案</div>
-        <div class="section-desc">本地规则生成：目标、渠道组合、执行节奏、预算拆分、选题、指标和风险清单；不调用 AI，不编造事实。</div>
+        <div class="section-desc">与智能生成共用同一个 AI 开关：本地模式用规则生成，AI 增强模式由模型撰写，失败自动回退本地；不编造事实。</div>
         """
     )
     st.session_state.setdefault("plan_goal", "品牌曝光")
@@ -1436,15 +1475,50 @@ if nav == NAV_PLAN:
         f"当前产品：{product} · 渠道：{current_plan_platform} · 素材自检：{plan_audit['score']}/100"
         f"（{plan_audit['level_label']}） · 方案只使用当前资料，不自动补造事实。"
     )
+    st.caption(
+        f"当前生成模式：{mode} · 营销方案与智能生成共用同一模型、密钥和 AI 开关。"
+        f"{'' if API_KEY else ' 未检测到 API Key，AI 模式会回退本地。'}"
+    )
     if st.button("生成营销方案", type="primary", key="run_plan", use_container_width=True):
-        st.session_state["plan_result"] = marketing_plan.generate(
-            product, features, platform, plan_goal, plan_days, int(plan_budget or 0)
+        local_plan = marketing_plan.generate(
+            product, features, platform, plan_goal, plan_days, int(plan_budget or 0),
         )
+        plan = local_plan
+        if mode.startswith("AI"):
+            if not API_KEY:
+                plan["warnings"] = ["未配置 SILICONFLOW_API_KEY，已使用本地营销方案。"]
+            else:
+                with st.spinner("模型正在撰写营销方案…"):
+                    try:
+                        plan = plan_ai.generate(
+                            product, features, platform, plan_goal, plan_days, int(plan_budget or 0),
+                            caller=ai_plan_caller,
+                        )
+                        plan["mode"] = "AI 增强"
+                        plan["ai_generated"] = True
+                        plan["ai_model"] = MODEL_NAME
+                    except Exception as exc:
+                        plan = local_plan
+                        plan["warnings"] = [
+                            "AI 营销方案生成失败，已回退本地规则引擎："
+                            + (str(exc) if isinstance(exc, ValueError) else _ai_error_message(exc))
+                        ]
+        plan["markdown"] = marketing_plan.to_markdown(plan)
+        st.session_state["plan_result"] = plan
+        st.session_state["plan_error"] = None
 
+    if st.session_state.get("plan_error"):
+        st.error(f"方案生成失败：{st.session_state['plan_error']}")
     plan = st.session_state.get("plan_result")
     if not plan:
         st.info("填写左侧产品资料，选择目标、周期和预算后，点击「生成营销方案」。")
     else:
+        st.caption(
+            f"来源：{plan.get('mode', '本地规则引擎')} · "
+            "AI 模式由模型撰写；本地模式走规则，失败自动回退。"
+        )
+        for warning in plan.get("warnings", []):
+            st.warning(warning)
         if plan.get("audit", {}).get("counts", {}).get("high", 0):
             st.warning("当前素材含高风险词，方案中的表达需先按合规建议改写后再发布。")
         block(
@@ -1467,34 +1541,105 @@ if nav == NAV_PLAN:
             st.metric("预算", plan["budget_label"])
         with plan_stat4:
             st.metric("渠道", " / ".join(row["name"] for row in plan["channel_rows"]))
+        def _md_table(header: list, rows: list) -> str:
+            """整表一次渲染：Streamlit 里分开调用 markdown 不会拼成表格。"""
+            def cell(value) -> str:
+                return str(value).replace("|", "／").replace("\n", " ")
+
+            lines = [
+                "| " + " | ".join(cell(h) for h in header) + " |",
+                "| " + " | ".join("---" for _ in header) + " |",
+            ]
+            lines.extend("| " + " | ".join(cell(c) for c in row) + " |" for row in rows)
+            return "\n".join(lines)
+
         st.markdown("##### 目标人群")
         st.write(plan["audience"])
         st.markdown("##### 核心卖点")
         for point in plan["points"] or ["待补充真实卖点"]:
             st.markdown(f"- {point}")
+        if plan.get("claims"):
+            st.caption("以下表述偏主观，发布前需补可核对的事实：" + "、".join(plan["claims"]))
+        if plan.get("blocked"):
+            st.warning(
+                f"已从卖点中剔除 {len(plan['blocked'])} 条被判定含高危词的表述，请人工确认是误判还是改写后再用。"
+            )
+            st.markdown(
+                _md_table(
+                    ["原表述", "命中词", "建议"],
+                    [
+                        [item["text"], "、".join(item["words"]), "；".join(item["suggest"]) or "改写或删除"]
+                        for item in plan["blocked"]
+                    ],
+                )
+            )
         st.markdown("##### 渠道组合")
-        st.markdown("| 渠道 | 角色 | 内容形式 | 预算占比 |")
-        st.markdown("| --- | --- | --- | --- |")
-        for row in plan["channel_rows"]:
-            st.markdown(f"| {row['name']} | {row['role']} | {row['content']} | {row['share']}% |")
+        st.markdown(
+            _md_table(
+                ["渠道", "角色", "内容形式", "预算占比", "分配理由"],
+                [
+                    [row["name"], row["role"], row["content"], marketing_plan.share_text(row["share"]), row["reason"]]
+                    for row in plan["channel_rows"]
+                ],
+            )
+        )
         st.markdown("##### 执行节奏")
-        st.markdown("| 阶段 | 时间 | 重点 |")
-        st.markdown("| --- | --- | --- |")
-        for row in plan["rhythm"]:
-            st.markdown(f"| {row['phase']} | {row['days']} | {row['focus']} |")
+        st.markdown(
+            _md_table(
+                ["阶段", "时间", "重点"],
+                [[row["phase"], row["days"], row["focus"]] for row in plan["rhythm"]],
+            )
+        )
         st.markdown("##### 预算拆分")
-        st.markdown("| 项目 | 占比 | 金额 |")
-        st.markdown("| --- | --- | --- |")
-        for row in plan["budget_rows"]:
-            st.markdown(f"| {row['item']} | {row['share']}% | {row['amount'] or '—'} |")
+        st.markdown(
+            _md_table(
+                ["项目", "占比", "金额"],
+                [
+                    [row["item"], f"{row['share']}%", f"¥{row['amount']:,}" if row["amount"] else "—"]
+                    for row in plan["budget_rows"]
+                ],
+            )
+        )
         st.markdown("##### 内容选题")
         for topic in plan["topics"]:
             st.markdown(f"- {topic}")
-        st.markdown("##### 过程指标")
-        st.write("、".join(plan["kpis"]))
         st.markdown("##### 风险与边界")
         for risk in plan["risks"]:
             st.markdown(f"- {risk}")
+        gaps = plan["gaps"]
+        st.markdown("##### 素材缺口清单")
+        st.caption(
+            f"覆盖 {gaps['covered_count']}/{gaps['total']} 个方向，覆盖分 {gaps['score']}（{gaps['level']}）。{gaps['summary']}"
+        )
+        st.markdown(
+            _md_table(
+                ["方向", "优先级", "素材状态", "补法"],
+                [
+                    [item["name"], item["priority"], "素材已有" if item["available"] else "先补事实", item["angle"]]
+                    for item in gaps["items"]
+                ],
+            )
+        )
+        st.markdown("##### 阶段执行矩阵")
+        st.markdown(
+            _md_table(
+                ["阶段", "时间", "渠道", "动作", "产出物"],
+                [
+                    [row["phase"], row["days"], row["channel"], row["action"], row["output"]]
+                    for row in plan["matrix"]
+                ],
+            )
+        )
+        st.markdown("##### 指标口径与采集方式")
+        st.caption("只给口径与采集方式，不设目标值；实际数据以发布后的后台记录为准。")
+        st.markdown(
+            _md_table(
+                ["指标", "定义", "采集方式"],
+                [[row["name"], row["definition"], row["method"]] for row in plan["kpi_rows"]],
+            )
+        )
+        if plan.get("issues"):
+            st.error("方案输出不完整：" + "；".join(plan["issues"]))
         st.download_button(
             "下载营销方案 Markdown",
             data=plan["markdown"].encode("utf-8"),
