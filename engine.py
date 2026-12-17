@@ -1,4 +1,4 @@
-"""本地规则引擎：合规预审、渠道改写、关键词提取、传播预判。
+"""本地规则引擎：合规预审、文本结构、关键词提取、传播预判。
 
 不依赖任何在线大模型。所有词表、模板与评分规则都在本文件内，
 可以按行业继续扩充，页面层只负责展示。
@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import html as html_lib
-import random
 import re
 from collections import Counter
 
@@ -203,40 +202,6 @@ LEVEL_META = {
 # 2. 改写语料
 # ---------------------------------------------------------------------------
 
-SYNONYMS = {
-    "非常好": ["相当不错", "很出色"],
-    "很好": ["挺不错", "很不错"],
-    "不错": ["令人满意", "挺出彩"],
-    "推荐": ["值得一试", "可以试试"],
-    "效果": ["使用感", "表现"],
-    "适合": ["适配"],
-    "改善": ["缓解"],
-    "帮助": ["有助于"],
-    "快速": ["迅速"],
-    "方便": ["省事"],
-    "安全": ["稳妥"],
-    "天然": ["自然"],
-    "保湿": ["补水"],
-    "美白": ["提亮"],
-    "清爽": ["清透"],
-    "持久": ["耐用"],
-    "舒服": ["舒适"],
-    "好看": ["颜值高"],
-    "便宜": ["实惠"],
-    "贵": ["价格偏高"],
-    "喜欢": ["偏爱"],
-    "满意": ["认可"],
-    "问题": ["困扰"],
-    "特点": ["亮点"],
-    "成分": ["配方"],
-    "技术": ["工艺"],
-    "价格": ["价位"],
-    "感觉": ["感受"],
-    "发现": ["注意到"],
-    "需要": ["要"],
-    "可以": ["能"],
-}
-
 TEMPLATES = {
     "xiaohongshu": {
         "titles": [
@@ -418,7 +383,6 @@ for _key, _cat in VIOLATION_DB.items():
 
 VIOLATION_INDEX = _build_index(VIOLATION_META.keys())
 REPLACEMENT_INDEX = _build_index(REPLACEMENTS.keys())
-SYNONYM_INDEX = _build_index(SYNONYMS.keys())
 
 
 def _normalize(text) -> str:
@@ -690,188 +654,6 @@ def build_profile(text: str, product: str = "") -> dict:
         "keywords": keywords[:9],
         "tags": build_tags(text, topic, keywords),
     }
-
-
-# ---------------------------------------------------------------------------
-# 4. 渠道改写
-# ---------------------------------------------------------------------------
-
-def _pick(rng: random.Random, items):
-    return rng.choice(items) if items else ""
-
-
-def _fill(template: str, **kwargs) -> str:
-    try:
-        return template.format(**kwargs)
-    except (KeyError, IndexError):
-        return template
-
-
-def _rewrite_sentence(sentence: str, rng: random.Random, max_changes: int = 2) -> str:
-    out, changes, i = [], 0, 0
-    while i < len(sentence):
-        matched = None
-        for word in SYNONYM_INDEX.get(sentence[i], ()):
-            if sentence.startswith(word, i):
-                matched = word
-                break
-        if matched and changes < max_changes:
-            out.append(_pick(rng, SYNONYMS[matched]))
-            i += len(matched)
-            changes += 1
-        else:
-            out.append(sentence[i])
-            i += 1
-    return "".join(out)
-
-
-def _clause_parts(sentence: str) -> list[str]:
-    return [part.strip() for part in re.findall(r"[^，,]+[，,]?", sentence) if part.strip()]
-
-
-def _xhs_paragraphs(sentences: list[str]) -> list[str]:
-    parts = []
-    for sentence in sentences:
-        parts.extend(_clause_parts(sentence))
-    paragraphs = []
-    for i in range(0, len(parts), 2):
-        line = "".join(parts[i:i + 2]).rstrip("，,")
-        if not re.search(r"[。！？!?]$", line):
-            line += "。"
-        paragraphs.append(line)
-    return paragraphs
-
-
-def _expansion(profile: dict, channel: str, rng: random.Random) -> str:
-    options = TEMPLATES.get(channel, {}).get("expansions", [])
-    if not options or not profile["points"]:
-        return ""
-    return _fill(_pick(rng, options), point=profile["points"][0], topic=profile["topic"])
-
-
-def rewrite(text: str, channel: str, seed: int = 0, product: str = "") -> dict:
-    clean, replaced = sanitize(text)
-    profile = build_profile(clean, product)
-    rng = random.Random(seed)
-    topic = profile["topic"]
-    rewritten = [_rewrite_sentence(sentence, rng) for sentence in profile["content"]]
-    channel_meta = PLATFORMS[channel]
-    lines = []
-
-    if channel == "xiaohongshu":
-        lines.append("🌿 " + _fill(_pick(rng, TEMPLATES[channel]["titles"]), topic=topic))
-        lines.append("")
-        for index, paragraph in enumerate(_xhs_paragraphs(rewritten)):
-            lines.append(paragraph + " " + channel_meta["emojis"][index % len(channel_meta["emojis"])])
-            lines.append("")
-        expansion = _expansion(profile, channel, rng)
-        if expansion:
-            lines.extend([expansion + " " + _pick(rng, channel_meta["emojis"]), ""])
-        points = build_selling_points(rewritten)[:3]
-        if not points and profile["first"]:
-            points = [profile["first"][:26]]
-        lines.append("📝 我整理的重点：")
-        for index, point in enumerate(points, 1):
-            lines.append(f"{index}. {point}")
-        lines.append("")
-        lines.append(_fill(_pick(rng, TEMPLATES[channel]["ctas"]), topic=topic))
-        lines.append(" ".join(profile["tags"]))
-
-    elif channel == "douyin":
-        points = build_selling_points(rewritten)[:3] or [profile["first"][:24]]
-        selling = "\n".join(f"{index}. {point}" for index, point in enumerate(points, 1))
-        expansion = _expansion(profile, channel, rng)
-        lines.extend([
-            "【0–3 秒｜钩子】",
-            f"画面：{topic}特写 + 大字字幕",
-            "口播：" + _fill(_pick(rng, TEMPLATES[channel]["hooks"]), topic=topic),
-            "",
-            "【3–8 秒｜痛点】",
-            "画面：日常使用场景 / 对比镜头",
-            f"口播：选{topic}最怕两件事——买贵了，以及买回来不适合自己。",
-            "",
-            "【8–18 秒｜卖点】",
-            "画面：分点展示产品细节",
-            "口播：",
-            selling,
-        ])
-        if expansion:
-            lines.append("口播（补充）：" + expansion)
-        lines.extend([
-            "",
-            "【18–24 秒｜反转】",
-            "画面：镜头拉近，语气加重",
-            "口播：" + _pick(rng, TEMPLATES[channel]["twists"]),
-            "",
-            "【结尾｜互动】",
-            "画面：产品 + 关注引导",
-            "口播：" + _fill(_pick(rng, TEMPLATES[channel]["ctas"]), topic=topic),
-        ])
-        body = "\n".join(lines).replace("我们", "咱").replace("您", "你")
-        return _rewrite_result(channel, body, replaced, profile)
-
-    elif channel == "gongzhonghao":
-        groups = []
-        size = max(1, (len(rewritten) + 1) // 2)
-        for i in range(0, len(rewritten), size):
-            groups.append(rewritten[i:i + size])
-        lines.append("# " + _fill(_pick(rng, TEMPLATES[channel]["titles"]), topic=topic))
-        lines.append("")
-        lines.append(f"> 这篇不堆参数，聊聊{topic}的真实体验和选购思路。")
-        lines.append("")
-        labels = ["核心信息", "体验与细节"]
-        expansion = _expansion(profile, channel, rng)
-        for index, group in enumerate(groups):
-            lines.append(f"## {index + 1}. {labels[index] if index < len(labels) else '补充信息'}")
-            lines.append("")
-            lines.append("".join(group))
-            lines.append("")
-            if index == 0 and expansion:
-                lines.extend([expansion, ""])
-        lines.extend([
-            f"## {len(groups) + 1}. 购买建议",
-            "",
-            f"选购{topic}时，建议先明确使用场景和预算，再核对成分或参数、售后条款与真实评价；拿不准时优先选择支持退换、信息标注清晰的渠道。",
-            "",
-            "---",
-            "*本文基于公开文案整理，产品功效、数据与资质请以品牌官方说明为准。*",
-        ])
-
-    elif channel == "pengyouquan":
-        short = "".join(rewritten)
-        if len(short) > 80:
-            short = short[:80].rstrip("，。！？!?") + "…"
-        lines.append(_fill(_pick(rng, TEMPLATES[channel]["hooks"]), topic=topic))
-        lines.append("")
-        if short:
-            lines.extend([short, ""])
-        expansion = _expansion(profile, channel, rng)
-        if expansion and len(short) + len(expansion) < 110:
-            lines.extend([expansion, ""])
-        lines.append(_fill(_pick(rng, TEMPLATES[channel]["ctas"]), topic=topic))
-
-    return _rewrite_result(channel, "\n".join(lines), replaced, profile)
-
-
-def _rewrite_result(channel: str, body: str, replaced, profile: dict) -> dict:
-    result_audit = audit(body)
-    chars = len(re.sub(r"\s", "", body))
-    return {
-        "channel": channel,
-        "name": PLATFORMS[channel]["name"],
-        "icon": PLATFORMS[channel]["icon"],
-        "text": body,
-        "chars": chars,
-        "hint": PLATFORMS[channel]["hint"],
-        "max_chars": PLATFORMS[channel]["max_chars"],
-        "audit": result_audit,
-        "keywords": profile["keywords"],
-        "replaced": replaced,
-    }
-
-
-def rewrite_all(text: str, channels: list[str], product: str = "") -> list[dict]:
-    return [rewrite(text, channel, seed=0, product=product) for channel in channels]
 
 
 # ---------------------------------------------------------------------------

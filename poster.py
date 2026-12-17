@@ -30,13 +30,11 @@ FONT_CANDIDATES = [
 # 主题色，与工作台页面一致
 NAVY = (10, 42, 67)
 NAVY_DEEP = (8, 32, 51)
-TEAL = (15, 118, 110)
 GOLD = (214, 158, 46)
 GOLD_LIGHT = (246, 213, 139)
 INK = (16, 42, 67)
 PAPER = (246, 243, 236)
 WHITE = (255, 255, 255)
-MUTED = (124, 143, 157)
 
 SIZES: dict[str, tuple[int, int]] = {
     "xiaohongshu": (1080, 1440),

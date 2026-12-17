@@ -6,7 +6,6 @@
 """
 from __future__ import annotations
 
-import copy
 import re
 
 import content_gaps
@@ -448,46 +447,6 @@ def generate(
     plan["issues"] = validate(plan)
     plan["markdown"] = to_markdown(plan)
     return plan
-
-
-def _safe_ai_text(value: str) -> bool:
-    return engine.audit(str(value or "").strip())["counts"]["high"] == 0
-
-
-def merge_ai(plan: dict, ai_plan: dict, model: str = "", warning: str = "") -> dict:
-    """把 AI 方案摘要合并进本地完整方案。
-
-    结构、预算、节奏、合规清单仍用本地确定性结果；AI 只增强策略表达。
-    AI 文本若命中高风险词，保留本地对应字段，避免绕过合规预检。
-    """
-    merged = copy.deepcopy(plan)
-    for key in ("theme", "positioning", "audience"):
-        value = str(ai_plan.get(key) or "").strip()
-        if value and _safe_ai_text(value):
-            merged[key] = value
-    for key in ("points", "topics", "kpis"):
-        value = ai_plan.get(key)
-        if isinstance(value, list):
-            cleaned = [str(item).strip() for item in value if str(item).strip() and _safe_ai_text(item)]
-            if cleaned:
-                merged[key] = cleaned
-    channel_content = ai_plan.get("channel_content") or []
-    if isinstance(channel_content, list):
-        mapping = {
-            str(item.get("platform")): str(item.get("content") or "").strip()
-            for item in channel_content
-            if isinstance(item, dict) and item.get("content") and _safe_ai_text(item.get("content"))
-        }
-        for row in merged.get("channel_rows", []):
-            if row.get("key") in mapping:
-                row["content"] = mapping[row["key"]]
-    merged["mode"] = "AI 增强"
-    merged["ai_generated"] = True
-    merged["ai_model"] = model
-    merged["warning"] = warning
-    merged["issues"] = validate(merged)
-    merged["markdown"] = to_markdown(merged)
-    return merged
 
 
 def to_markdown(plan: dict) -> str:

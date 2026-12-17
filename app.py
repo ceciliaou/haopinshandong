@@ -5,15 +5,12 @@
 """
 from __future__ import annotations
 
-import base64
 import html
-import json
 import os
 import re
 import textwrap
 from pathlib import Path
 from urllib import error as urlerror
-from urllib import request as urlrequest
 
 import streamlit as st
 
@@ -77,12 +74,8 @@ def _streamlit_secret(name: str) -> str:
         return ""
 
 
-_ENV_FILE = _load_env()
+_load_env()
 API_KEY = (os.getenv("SILICONFLOW_API_KEY", "") or _streamlit_secret("SILICONFLOW_API_KEY")).strip()
-API_KEY_SOURCE = (
-    f"{_ENV_FILE} 文件" if _ENV_FILE else ("Streamlit Secrets" if _streamlit_secret("SILICONFLOW_API_KEY") else "未配置")
-)
-API_KEY_MASK = (API_KEY[:6] + "…" + API_KEY[-4:]) if len(API_KEY) > 12 else ("未配置" if not API_KEY else "过短")
 
 # 图像服务独立配置：与文案模型解耦，可单独接入其它 AI
 IMAGE_PROVIDER = (
@@ -456,24 +449,23 @@ def sync_audit_from_sidebar() -> None:
     st.session_state["audit_sync_flash"] = "已读取侧边栏产品资料，重新预审即可。"
 
 
-def parse_ai_copies(raw: str, count: int = 3, platform: str | None = None) -> list[str]:
-    """兼容旧接口；实际解析在 prompting.parse_ai_response 中。"""
-    return prompting.parse_ai_copies(raw, count=count, platform=platform)
-
-
-def ai_generate(product: str, features: str, platform: str, count: int = 3) -> list[str]:
+def _ai_raw(messages: list[dict], *, temperature: float, max_tokens: int, timeout: int) -> str:
     from openai import OpenAI
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
-    messages = prompting.build_messages(product, features, platform, count)
     response = client.chat.completions.create(
         model=MODEL_NAME,
         messages=messages,
-        temperature=0.7,
-        max_tokens=900,
-        timeout=45,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
     )
-    raw = (response.choices[0].message.content or "").strip()
+    return (response.choices[0].message.content or "").strip()
+
+
+def ai_generate(product: str, features: str, platform: str, count: int = 3) -> list[str]:
+    messages = prompting.build_messages(product, features, platform, count)
+    raw = _ai_raw(messages, temperature=0.7, max_tokens=900, timeout=45)
     parsed = prompting.parse_ai_response(raw, count=count, platform=platform)
     copies = parsed["copies"]
     if not copies:
@@ -483,32 +475,7 @@ def ai_generate(product: str, features: str, platform: str, count: int = 3) -> l
 
 def ai_plan_caller(messages: list[dict]) -> str:
     """营销方案与智能生成共用同一个模型与密钥；只返回模型原文。"""
-    from openai import OpenAI
-
-    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=messages,
-        temperature=0.6,
-        max_tokens=3000,
-        timeout=90,
-    )
-    return (response.choices[0].message.content or "").strip()
-
-
-def ai_generate_plan(messages: list[dict]) -> str:
-    """营销方案专用：把 messages 交给同一文案模型，返回原文。"""
-    from openai import OpenAI
-
-    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=messages,
-        temperature=0.5,
-        max_tokens=2200,
-        timeout=90,
-    )
-    return (response.choices[0].message.content or "").strip()
+    return _ai_raw(messages, temperature=0.6, max_tokens=3000, timeout=90)
 
 
 def _ai_error_message(exc: Exception) -> str:
