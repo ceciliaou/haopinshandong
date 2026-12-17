@@ -24,9 +24,12 @@ cd D:\projecttext
 
 | 文件 | 作用 |
 | --- | --- |
-| `app.py` | Streamlit 页面：侧边栏、主题样式、六个页签、交互 |
+| `app.py` | Streamlit 页面：侧边栏、主题样式、七个页签、交互 |
 | `engine.py` | 本地规则引擎：9 类合规词库、本地生成、传播评分 |
 | `expander.py` | 素材扩写：品类事实抽取、分品类短语库、长文结构、饱满度评估 |
+| `prompting.py` | AI 提示词：system 角色、指令优先级、平台语体、正反示例、JSON 解析 |
+| `evaluation.py` | 离线评测：本地生成质量、提示词契约、解析器回归 |
+| `poster.py` | 广告图本地排版与 AI 背景合成 |
 | `content_gaps.py` | 内容缺口模块：29 个方向、品类加权、覆盖检测、补全提纲 |
 | `content.py` | 作品说明与前几轮对话沉淀：设计思路、传播理念、创新点、AI 工具、时间线 |
 | `compliance.py` | 兼容旧接口 `check_compliance()`，内部复用 `engine.audit()` |
@@ -39,16 +42,69 @@ cd D:\projecttext
 3. **方向补全**：编辑产品资料和当前广告文案，扫描 29 个方向；补全句会按语义插入对应段落，生成补全文案后可直接跳转到合规预审。支持「读取侧边栏」。
 4. **合规预审**：粘贴文案，输出合规分、风险等级、命中词、原文标注和逐条建议；支持「使用侧边栏资料 / 同步到侧边栏」，并可一键「送到传播预判」。
 5. **传播预判**：七维评分、进度条、归因与优化建议。
-6. **广告图生成**：本地海报排版，文字先过合规；AI 增强模式下可调用 SiliconFlow 图片模型生成无文字背景，再由本地排版叠加图上文案。
+6. **广告图生成**：本地海报排版，文字先过合规；可调用**独立配置的图像服务**生成无文字背景，再由本地排版叠加图上文案。
 7. **作品说明**：作品简介、设计思路、传播理念、创新点、AI 工具、从对话到作品的时间线。
 
 ## 两种模式
 
 - **本地规则引擎（默认）**：词库、模板、标签、评分全部离线；没有 Key 也能用。
 - **AI 增强（可选）**：配置 `SILICONFLOW_API_KEY` 后，可调用 `deepseek-ai/DeepSeek-V3.2` 生成，再回到同一套合规检查；网络或额度异常自动回退本地。
-- **AI 广告图（仅 AI 增强模式）**：使用 `Kwai-Kolors/Kolors` 生成无文字背景，图上文案仍由本地海报排版；可通过 `SILICONFLOW_IMAGE_MODEL` 切换兼容模型。本地模式只显示本地海报，不出现 AI 生图按钮。
+- **AI 广告图背景（独立图像服务）**：图像服务与文案模型完全解耦，可单独接一家 AI，用独立密钥；只要配了图像密钥即出现「AI 生成广告图」，不再要求先切到「AI 增强」。
 
 密钥读取顺序：环境变量 → `.env` → `.evn` → Streamlit Secrets。页面不会显示密钥，代码中也不再写死 Key。
+
+## 图像服务单独接入其它 AI
+
+图片生成由 `image_provider.py` 单独负责，读 `IMAGE_*` 配置，和文案用的 `SILICONFLOW_API_KEY` 互不影响。
+
+| 配置项 | 说明 |
+| --- | --- |
+| `IMAGE_PROVIDER` | `siliconflow` / `ark` / `zhipu` / `openai` / `custom`，默认 `siliconflow` |
+| `IMAGE_API_KEY` | 该图像服务自己的密钥；接别家时必须单独填 |
+| `IMAGE_MODEL` | 留空用该供应商默认模型 |
+| `IMAGE_BASE_URL` | 仅 `custom` 或自建网关时填写 |
+| `IMAGE_SIZE` | 可选，直接指定像素尺寸（如 `1024x1536`），绕过按渠道比例的映射 |
+
+本地开发写进 `.env` 或 `.evn`（参考 `.env.example`）；线上写入 Streamlit Secrets 后 Reboot app：
+
+```toml
+IMAGE_PROVIDER = "ark"
+IMAGE_API_KEY = "sk-图像服务的Key"
+IMAGE_MODEL = "doubao-seedream-3-0-t2i-250415"
+```
+
+说明：
+
+- 只有 `IMAGE_PROVIDER=siliconflow` 时才会复用 `SILICONFLOW_API_KEY`；接别家必须显式配置 `IMAGE_API_KEY`，否则页面提示「未配置图像服务密钥」，本地海报仍可用。
+- 各供应商请求体形态不同（siliconflow / ark / zhipu / openai 兼容），由 `build_payload` 统一处理；返回的 url 或 b64 都能解析。
+- AI 只出无字画面；文字、尺寸裁剪、合规声明仍由 `poster.py` 排版，提示词里明确禁止文字、Logo、认证标志、人物正脸。
+- 单测：`python -m unittest tests.test_image_provider -v`。
+
+### 用硅基流动自己的模型
+
+硅基流动是默认供应商，只需一把 Key，不用改代码：
+
+```toml
+IMAGE_PROVIDER = "siliconflow"
+IMAGE_API_KEY  = "sk-硅基流动的Key"
+IMAGE_MODEL    = "Kwai-Kolors/Kolors"
+```
+
+不填 `IMAGE_API_KEY` 时会复用 `SILICONFLOW_API_KEY`（同一家才允许）。界面「广告图生成 → AI 背景图」里有模型下拉，可直接切换，无需改配置：
+
+| 模型 | 特点 | 3:4 输出 |
+| --- | --- | --- |
+| `Kwai-Kolors/Kolors` | 通用文生图，默认，最便宜 | 960×1280 |
+| `OpenMOSS-Team/MOSS-Image` | 官方定位偏海报/信息图，¥0.30 一张 | 896×1152 |
+| `Qwen/Qwen-Image` | 质量更高，参数里用的是 `cfg` 而非 `guidance_scale` | 1472×1140 |
+| `black-forest-labs/FLUX.1-schnell` | 4 步出图，最快，适合调试 | 960×1280 |
+
+要点：
+
+- 各模型的推荐尺寸不同，混用会被服务端拒绝；适配层按官方手册为每个模型维护了独立尺寸表。
+- `guidance_scale` 只对 Kolors 有效，`cfg` 只对 Qwen-Image 有效，MOSS-Image 不接收 `negative_prompt`，这些差异都在 `model_params` 里处理。
+- 生成图默认带「AI 生成」水印（`X-Enable-Watermark` 默认 1）。按生成式 AI 内容标识要求建议保留，不要为了画面干净去关掉。
+- 返回的图片 URL 有效期 1 小时，适配层拿到后立即下载进内存再排版，不做长期缓存。
 
 > 注意：当前 `.evn` 是本机私有的 Key 文件，分发/提交前请删除或改用环境变量，避免密钥泄露。
 
@@ -69,6 +125,13 @@ SILICONFLOW_API_KEY = "sk-你的Key"
 
 > 公开链接使用服务端 Key 时，任何访客都能消耗额度。建议使用单独的限额 Key、在 SiliconFlow 控制台设置额度/告警，并定期轮换；不要把高额度主 Key 直接放到公开应用。
 
+## Prompt 与离线评测
+
+- AI 调用使用 `system + user + assistant few-shot + user` 消息结构，system 中声明指令优先级、事实/合规底线、平台语体、正反示例和 JSON Schema。
+- 四个平台分别有小红书、抖音、公众号、朋友圈的语体细则，不再只靠平台名称区分。
+- 模型要求输出 JSON：`{"copies":[{"text":"...","platform":"...","angle":"..."}]}`；解析器优先 JSON，失败时才回退旧版按行解析。
+- 运行 `python evaluation.py` 可离线检查本地生成质量、提示词契约和解析器；无需 API Key。
+
 ## 视觉
 
 - 深海军蓝 + 墨绿 + 金色的「山东产地」主题；
@@ -82,9 +145,10 @@ SILICONFLOW_API_KEY = "sk-你的Key"
 
 ## 验证
 
-- `python -m py_compile app.py engine.py content.py content_gaps.py compliance.py expander.py` 通过。
-- `python -m unittest discover -s tests -v`：22 项回归通过，覆盖合规、方向库、素材扩写、品类场景切换、语义补全插入、事实不编造与渠道限制。
-- 无头 Edge + CDP 实际走通：素材扩写 → 送去合规预审；扫描内容缺口 → 直接补全 → 生成补全文案；同时渲染六个页签。
+- `python -m py_compile app.py engine.py content.py content_gaps.py compliance.py expander.py prompting.py evaluation.py poster.py` 通过。
+- `python -m unittest discover -s tests -v`：43 项回归通过，覆盖合规、方向库、素材扩写、语义补全、提示词契约、JSON 解析、离线评测与图片供应层。
+- `python evaluation.py`：离线评测，不调用模型；输出合规率、长度率、平台语体率、多样性、提示词契约和解析器指标。
+- 无头 Edge + CDP 实际走通：素材扩写 → 送去方向补全 → 合规预审 → 传播预判；同时渲染页签。
 - 截图为项目根目录 `screenshots/` 下的 `home.png`、`expand.png`、`audit.png`、`gap.png`、`predict.png`、`about.png`。
 
 ## 说明

@@ -21,7 +21,9 @@ import content
 import content_gaps
 import engine
 import expander
+import image_provider
 import poster
+import prompting
 
 # ---------------------------------------------------------------------------
 # 配置
@@ -35,14 +37,7 @@ st.set_page_config(
 )
 
 MODEL_NAME = "deepseek-ai/DeepSeek-V3.2"
-IMAGE_MODEL = os.getenv("SILICONFLOW_IMAGE_MODEL", "Kwai-Kolors/Kolors")
 BASE_URL = "https://api.siliconflow.cn/v1"
-IMAGE_SIZES = {
-    "xiaohongshu": "960x1280",
-    "douyin": "720x1280",
-    "gongzhonghao": "1024x1024",
-    "pengyouquan": "1024x1024",
-}
 PLATFORM_KEYS = list(engine.PLATFORMS.keys())
 GEN_PLATFORM_KEYS = PLATFORM_KEYS + ["all"]
 PLATFORM_LABELS = {key: f'{engine.PLATFORMS[key]["icon"]} {engine.PLATFORMS[key]["name"]}' for key in PLATFORM_KEYS}
@@ -79,6 +74,27 @@ def _streamlit_secret(name: str) -> str:
 _load_env()
 API_KEY = (os.getenv("SILICONFLOW_API_KEY", "") or _streamlit_secret("SILICONFLOW_API_KEY")).strip()
 
+# 图像服务独立配置：与文案模型解耦，可单独接入其它 AI
+IMAGE_PROVIDER = (
+    os.getenv("IMAGE_PROVIDER", "") or _streamlit_secret("IMAGE_PROVIDER") or "siliconflow"
+).strip()
+IMAGE_API_KEY = (os.getenv("IMAGE_API_KEY", "") or _streamlit_secret("IMAGE_API_KEY")).strip()
+IMAGE_BASE_URL = (os.getenv("IMAGE_BASE_URL", "") or _streamlit_secret("IMAGE_BASE_URL")).strip()
+IMAGE_MODEL = (
+    os.getenv("IMAGE_MODEL", "")
+    or _streamlit_secret("IMAGE_MODEL")
+    or os.getenv("SILICONFLOW_IMAGE_MODEL", "")
+).strip()
+IMAGE_SIZE = (os.getenv("IMAGE_SIZE", "") or _streamlit_secret("IMAGE_SIZE")).strip()
+# 只有「同一家 siliconflow」才允许复用文案密钥；接别家必须显式配 IMAGE_API_KEY
+IMAGE_KEY = IMAGE_API_KEY or (API_KEY if IMAGE_PROVIDER == "siliconflow" else "")
+IMAGE_KEY_READY = bool(IMAGE_KEY)
+IMAGE_KEY_HINT = (
+    ""
+    if IMAGE_API_KEY
+    else ("（复用 SILICONFLOW_API_KEY）" if IMAGE_KEY else "")
+)
+
 
 # ---------------------------------------------------------------------------
 # 视觉样式
@@ -87,8 +103,12 @@ API_KEY = (os.getenv("SILICONFLOW_API_KEY", "") or _streamlit_secret("SILICONFLO
 CSS = """
 <style>
 :root {
-  --ink:#102a43; --muted:#627d98; --brand:#0b3d5c; --brand-2:#0f766e;
-  --gold:#d69e2e; --bg:#f5f7fa; --card:#ffffff; --line:#dbe4ee;
+  --ink:#102a43; --muted:#627d98; --brand:#0b3a56; --brand-2:#0f766e;
+  --gold:#c69e5a; --gold-hi:#e3c68a; --bg:#f5f7fa; --card:#ffffff; --line:#dbe4ee;
+  /* 语义色：状态只用这三个来源，不再各写一套 */
+  --danger:#b42318; --danger-bg:#fee4e2;
+  --warn:#b54708; --warn-bg:#fef0c7;
+  --ok:#0f7b4b; --ok-bg:#e7f6ee;
 }
 .stApp { background:
   radial-gradient(1200px 500px at 10% -10%, #e8f1f8 0%, transparent 55%),
@@ -118,7 +138,7 @@ CSS = """
 [data-testid="stSidebar"] [data-testid="stAlert"] a,
 [data-testid="stSidebar"] .stAlert a { color: #0f766e !important; }
 [data-testid="stSidebar"] .stButton > button {
-  background: linear-gradient(135deg, #f0b64a, #d69e2e); color: #14213d; border: 0;
+  background: linear-gradient(135deg, #d9b478, #c69e5a); color: #14213d; border: 0;
   font-weight: 800; border-radius: 12px; padding: .65rem 1rem;
 }
 [data-testid="stSidebar"] .stButton > button:hover { filter: brightness(1.04); }
@@ -126,12 +146,13 @@ CSS = """
 .side-brand { display:flex; align-items:center; gap:10px; margin: 4px 0 2px; }
 .side-mark {
   width: 38px; height: 38px; border-radius: 11px; display:grid; place-items:center;
-  background: linear-gradient(135deg, #f6d58b, #d69e2e); color:#0b2b45; font-weight:900; font-size:18px;
+  background: linear-gradient(135deg, #e3c68a, #c69e5a); color:#0b2b45; font-weight:900; font-size:18px;
 }
 .side-title { font-size: 18px; font-weight: 800; letter-spacing:.02em; color:#fff; }
 .side-sub { font-size: 11px; color: rgba(230,241,248,.65); letter-spacing:.14em; }
 .side-label {
-  font-size: 11px; font-weight: 800; letter-spacing:.14em; color:#f6d58b;
+  font-size: 11px; font-weight: 800; letter-spacing:.14em;
+  color: rgba(230,241,248,.58);
   margin: 16px 0 6px;
 }
 .engine-chip {
@@ -146,8 +167,8 @@ CSS = """
 .hero {
   position: relative; overflow: hidden; border-radius: 22px; padding: 36px 40px 30px;
   background:
-    radial-gradient(600px 260px at 88% 10%, rgba(246,213,139,.18), transparent 60%),
-    linear-gradient(120deg, #09263d 0%, #0b3d5c 48%, #0f766e 100%);
+    radial-gradient(600px 260px at 88% 10%, rgba(227,198,138,.16), transparent 60%),
+    linear-gradient(120deg, #092a40 0%, #0b3a56 55%, #0e5b58 100%);
   color: #fff; box-shadow: 0 24px 50px rgba(9,38,61,.18); margin-bottom: 18px;
 }
 .hero:after {
@@ -201,9 +222,9 @@ CSS = """
 
 /* 风险 */
 .risk-mark { padding:1px 4px; border-radius:4px; font-weight:700; }
-.risk-high { background:#fdecec; color:#c53030; }
-.risk-mid { background:#fff1e6; color:#c05621; }
-.risk-low { background:#fff8e6; color:#b7791f; }
+.risk-high { background:var(--danger-bg); color:var(--danger); }
+.risk-mid { background:var(--warn-bg); color:var(--warn); }
+.risk-low { background:#fdf6e3; color:#8a6116; }
 .annotated {
   background:#fbfcfe; border:1px solid var(--line); border-radius:14px; padding:16px 18px;
   font-size:14px; line-height:2.1; color:var(--ink); white-space:pre-wrap;
@@ -223,8 +244,8 @@ CSS = """
   border:1px solid #cfe9e2; font-size:12px; font-weight:700;
 }
 .tag-chip {
-  padding:4px 10px; border-radius:999px; background:#f3f0e6; color:#8a6a1f;
-  border:1px solid #eadfc0; font-size:11.5px; font-weight:700;
+  padding:4px 10px; border-radius:999px; background:#fdf6e3; color:#8a6116;
+  border:1px solid #ecdcb4; font-size:11.5px; font-weight:700;
 }
 
 /* 内容缺口 / 方向补全 */
@@ -248,10 +269,10 @@ CSS = """
 .gap-name { font-size:15px; font-weight:800; color:var(--ink); }
 .gap-stage { margin-left:auto; font-size:11px; color:var(--muted); }
 .gap-priority { font-size:11px; font-weight:800; padding:2px 8px; border-radius:999px; }
-.gap-priority.high { background:#fdecec; color:#c53030; }
-.gap-priority.mid { background:#fff8e6; color:#b7791f; }
-.gap-priority.low { background:#eef6f4; color:#0f766e; }
-.gap-priority.ready { background:#e9f8ef; color:#0f7b45; }
+.gap-priority.high { background:var(--danger-bg); color:var(--danger); }
+.gap-priority.mid { background:var(--warn-bg); color:var(--warn); }
+.gap-priority.low { background:#eef6f4; color:var(--brand-2); }
+.gap-priority.ready { background:var(--ok-bg); color:var(--ok); }
 .gap-why { font-size:12.5px; color:var(--muted); line-height:1.7; margin:0 0 8px; }
 .gap-angle { font-size:12.5px; color:var(--ink); line-height:1.7; margin-bottom:7px; }
 .gap-template {
@@ -259,8 +280,8 @@ CSS = """
   padding:9px 11px; font-size:12.5px; color:#334e68; line-height:1.7;
 }
 .gap-source { margin-top:8px; padding:6px 9px; border-radius:8px; font-size:12px; line-height:1.6; }
-.gap-source.ready { background:#f0fbf5; color:#0f6b43; }
-.gap-source.missing { background:#fffaf0; color:#8a6a1f; }
+.gap-source.ready { background:var(--ok-bg); color:var(--ok); }
+.gap-source.missing { background:#fdf6e3; color:#8a6116; }
 .gap-outline {
   background: linear-gradient(135deg, #0b3d5c, #0f4d63);
   color:#eaf6ff; border-radius:16px; padding:18px 22px; margin-top:6px;
@@ -358,7 +379,7 @@ div[data-testid="stMetric"] {
   background:#fff; border:1px solid var(--line); border-radius:14px; padding:12px 14px;
 }
 .quote {
-  border-left: 4px solid var(--gold); background:#fffaf0; padding:16px 20px; border-radius:0 12px 12px 0;
+  border-left: 4px solid var(--gold); background:#fdf8ee; padding:16px 20px; border-radius:0 12px 12px 0;
   color:#5b4a1f; font-size:14px; line-height:1.9;
 }
 .footer-note { color:var(--muted); font-size:11px; text-align:center; margin-top: 26px; }
@@ -425,45 +446,28 @@ def sync_audit_from_sidebar() -> None:
     st.session_state["audit_sync_flash"] = "已读取侧边栏产品资料，重新预审即可。"
 
 
-def parse_ai_copies(raw: str, count: int = 3) -> list[str]:
-    lines = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        line = re.sub(r"^\s*(?:\d+[.、)]|[-*•])\s*", "", line)
-        line = line.strip("「」\"' ")
-        if len(line) >= 8:
-            lines.append(line)
-    if len(lines) < count:
-        for paragraph in re.split(r"\n{2,}", raw):
-            paragraph = re.sub(r"^\s*(?:\d+[.、)]|[-*•])\s*", "", paragraph.strip())
-            if len(paragraph) >= 8 and paragraph not in lines:
-                lines.append(paragraph)
-    return lines[:count]
+def parse_ai_copies(raw: str, count: int = 3, platform: str | None = None) -> list[str]:
+    """兼容旧接口；实际解析在 prompting.parse_ai_response 中。"""
+    return prompting.parse_ai_copies(raw, count=count, platform=platform)
 
 
 def ai_generate(product: str, features: str, platform: str, count: int = 3) -> list[str]:
     from openai import OpenAI
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
-    platform_name = engine.PLATFORMS[platform]["name"]
-    prompt = (
-        f"你是山东农产品营销文案专家。请为以下产品写 {count} 条{platform_name}文案，每条不超过 80 字。\n"
-        f"产品：{product}\n特点：{features}\n"
-        "要求：语言自然、有画面感，突出产地与可举证的品质信息；遵守广告法，"
-        "不使用绝对化用语、医疗功效词、投资收益承诺；不要编造检测数据。"
-        f"只输出 {count} 条文案，每条一行，不要编号和解释。"
-    )
+    messages = prompting.build_messages(product, features, platform, count)
     response = client.chat.completions.create(
         model=MODEL_NAME,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.8,
-        max_tokens=700,
+        messages=messages,
+        temperature=0.7,
+        max_tokens=900,
         timeout=45,
     )
     raw = (response.choices[0].message.content or "").strip()
-    copies = parse_ai_copies(raw, count)
+    parsed = prompting.parse_ai_response(raw, count=count, platform=platform)
+    copies = parsed["copies"]
+    if not copies:
+        raise RuntimeError("AI 返回为空或格式无法解析")
     return [copy + ("" if "AI生成" in copy else "（AI生成）") for copy in copies]
 
 
@@ -474,11 +478,13 @@ def _ai_error_message(exc: Exception) -> str:
 
 
 def _image_error_message(exc: Exception) -> str:
+    if isinstance(exc, image_provider.ImageProviderError):
+        return str(exc)
     code = getattr(exc, "code", None)
     if code == 401:
-        return "API Key 无效或已失效（401），请更新 SILICONFLOW_API_KEY 后重启/Reboot"
+        return "图像服务密钥无效或已失效（401），请更新 IMAGE_API_KEY 后重启/Reboot"
     if code == 429:
-        return "图片额度不足或请求过快（429），请稍后再试"
+        return "图像服务额度不足或请求过快（429），请稍后再试"
     if code:
         return f"图片服务返回 HTTP {code}"
     if isinstance(exc, urlerror.URLError):
@@ -491,76 +497,23 @@ def ai_generate_image(
     facts: str,
     platform: str,
     extra_prompt: str = "",
+    model: str = "",
 ) -> dict:
-    """调用 SiliconFlow 图片模型生成无文字背景图。
+    """通过独立图像服务生成无文字背景图。
 
-    只生成画面，不生成图上文字/Logo/认证标识；文案由本地海报排版负责。
+    供应商、密钥、模型、尺寸全部来自 IMAGE_* 配置，与文案模型无关。
+    只生成画面，不生成图上文字 / Logo / 认证标识；文案由 poster.py 排版。
     """
-    if not API_KEY:
-        raise RuntimeError("未配置 SILICONFLOW_API_KEY，无法使用 AI 生图")
-    image_size = IMAGE_SIZES.get(platform, "1024x1024")
-    safe_facts = str(facts or engine.PLATFORMS.get(platform, {}).get("name", "")).strip()
-    prompt = (
-        f"商业广告摄影画面，产品主体：{product}。"
-        f"可参考的真实卖点：{safe_facts}。"
-        "自然光、干净构图、真实产品质感、适合社交媒体广告，"
-        "不出现任何文字、数字、Logo、认证标志、价格牌、人物正脸；"
-        "不要改变产品种类和基本外观，不要编造包装或标签。"
+    prompt = image_provider.build_prompt(product, facts, extra_prompt)
+    return image_provider.generate(
+        prompt,
+        provider=IMAGE_PROVIDER,
+        api_key=IMAGE_KEY,
+        base_url=IMAGE_BASE_URL,
+        model=model or IMAGE_MODEL,
+        ratio=poster.RATIOS.get(platform, "3:4"),
+        size_override=IMAGE_SIZE,
     )
-    if extra_prompt.strip():
-        prompt += f" 画面补充要求：{extra_prompt.strip()}"
-    payload = {
-        "model": IMAGE_MODEL,
-        "prompt": prompt,
-        "negative_prompt": "文字, 字母, 水印, Logo, 价格牌, 证书, 奖牌, 低清晰度, 模糊, 变形, 多余物体, 错误产品",
-        "image_size": image_size,
-        "num_inference_steps": 20,
-        "guidance_scale": 7.5,
-    }
-    request = urlrequest.Request(
-        f"{BASE_URL.rstrip('/')}/images/generations",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {API_KEY}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with urlrequest.urlopen(request, timeout=120) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError(_image_error_message(exc)) from exc
-
-    items = body.get("images") or body.get("data") or []
-    first = items[0] if items else None
-    image_url = ""
-    if isinstance(first, str) and first.startswith("http"):
-        image_url = first
-    elif isinstance(first, dict):
-        image_url = str(first.get("url", "") or "")
-    if image_url:
-        try:
-            with urlrequest.urlopen(image_url, timeout=60) as image_response:
-                raw = image_response.read()
-        except Exception as exc:
-            raise RuntimeError(f"图片下载失败：{_image_error_message(exc)}") from exc
-    elif isinstance(first, dict) and (first.get("b64_json") or first.get("base64")):
-        raw = base64.b64decode(first.get("b64_json") or first.get("base64"))
-    else:
-        raise RuntimeError("图片服务未返回可用图片")
-    if raw.startswith(b"\xff\xd8"):
-        mime, ext = "image/jpeg", "jpg"
-    else:
-        mime, ext = "image/png", "png"
-    return {
-        "bytes": raw,
-        "mime": mime,
-        "ext": ext,
-        "prompt": prompt,
-        "model": IMAGE_MODEL,
-        "size": image_size,
-    }
 
 
 @st.cache_data(show_spinner=False, max_entries=48)
@@ -757,6 +710,15 @@ with st.sidebar:
         block('<div class="engine-chip"><span class="dot"></span><div><b>AI 增强可用</b><br>默认仍走本地规则引擎</div></div>')
     else:
         block('<div class="engine-chip"><span class="dot off"></span><div><b>本地模式</b><br>词库 / 模板 / 评分全部离线</div></div>')
+
+    st.markdown('<div class="side-label">图像服务</div>', unsafe_allow_html=True)
+    if IMAGE_KEY_READY:
+        block(
+            f'<div class="engine-chip"><span class="dot"></span><div><b>{html.escape(image_provider.provider_label(IMAGE_PROVIDER))}</b>'
+            f'<br>{html.escape(image_provider.effective_model(IMAGE_PROVIDER, IMAGE_MODEL)) or "未指定模型"}</div></div>'
+        )
+    else:
+        block('<div class="engine-chip"><span class="dot off"></span><div><b>未配置图像密钥</b><br>仅本地海报排版</div></div>')
 
     st.markdown("---")
     st.caption("合规词库 9 类 · 本地生成 · 内容缺口 · 传播评分")
@@ -1539,58 +1501,91 @@ if nav == NAV_POSTER:
         except poster.FontMissing as exc:
             st.error(str(exc))
 
-    if mode.startswith("AI"):
-        st.divider()
-        block(
-            """
-            <div class="section-kicker">AI VISUAL</div>
-            <div class="section-title">AI 生成广告图</div>
-            <div class="section-desc">仅 AI 增强模式可用：AI 只生成无文字背景，图上文案由本地海报排版，避免错字和编造。</div>
-            """
+    st.divider()
+    block(
+        f"""
+        <div class="section-kicker">AI VISUAL</div>
+        <div class="section-title">AI 背景图（独立图像服务）</div>
+        <div class="section-desc">图像服务单独配置：{html.escape(image_provider.provider_label(IMAGE_PROVIDER))}，与文案模型互不影响；AI 只生成无字画面，图上文字仍由本地海报排版。</div>
+        """
+    )
+    if not IMAGE_KEY_READY:
+        st.info(
+            f"未配置图像服务密钥，AI 背景暂不可用；上方本地海报仍可正常出图。"
+            f"当前指定供应商为 {image_provider.provider_label(IMAGE_PROVIDER)}，"
+            f"接别家需单独设置 IMAGE_API_KEY。"
         )
-        if not API_KEY:
-            st.info("未配置 SILICONFLOW_API_KEY，AI 生图不可用；当前仍可使用上方本地海报。")
-        else:
-            ai_prompt = st.text_area(
-                "AI 画面补充说明（可选）",
-                height=80,
-                key="poster_ai_prompt",
-                placeholder="例如：果园清晨、自然光、木质桌面、干净背景……",
+        with st.expander("如何单独接入其它 AI"):
+            st.code(
+                "# .evn 或 .streamlit/secrets.toml\n"
+                "IMAGE_PROVIDER=ark\n"
+                "IMAGE_API_KEY=sk-xxx\n"
+                "IMAGE_MODEL=doubao-seedream-3-0-t2i-250415\n"
+                "IMAGE_BASE_URL=\n"
+                "IMAGE_SIZE=",
+                language="bash",
             )
-            st.caption("AI 生图由 SiliconFlow 图片模型完成，只生成画面；不属于本地 0 API 能力。")
-            ai_disabled = blocked or not poster_text.strip()
-            if st.button(
-                "AI 生成广告图",
-                type="primary",
-                key="generate_ai_poster",
-                use_container_width=True,
-                disabled=ai_disabled,
-            ):
-                try:
-                    with st.spinner("正在生成 AI 背景并排版，可能需要几十秒..."):
-                        background = ai_generate_image(
-                            st.session_state["product"],
-                            poster_facts,
-                            poster_platform,
-                            ai_prompt,
-                        )
-                        result = _poster_cached(
-                            st.session_state["product"], poster_text, poster_platform,
-                            facts_tuple, template_key, poster_price.strip(), "好品山东",
-                            background=background["bytes"],
-                        )
-                    st.session_state["poster_result"] = result
-                    st.session_state["poster_batch"] = None
-                    st.session_state["poster_ai_meta"] = {
-                        "model": background["model"],
-                        "prompt": background["prompt"],
-                        "mime": background["mime"],
-                        "ext": background["ext"],
-                    }
-                except Exception as exc:
-                    st.error(f"AI 生图失败：{_image_error_message(exc)}")
+            st.caption("IMAGE_PROVIDER 可选 siliconflow / ark / zhipu / openai / custom；改完重启应用生效。")
     else:
-        st.caption("AI 生图仅在侧边栏选择「AI 增强」并配置 Key 后可用；当前为本地模式。")
+        model_opts = image_provider.model_options(IMAGE_PROVIDER)
+        current_model = image_provider.effective_model(IMAGE_PROVIDER, IMAGE_MODEL)
+        if len(model_opts) > 1:
+            picked_model = st.selectbox(
+                "图像模型",
+                model_opts,
+                index=model_opts.index(current_model) if current_model in model_opts else 0,
+                key="poster_ai_model",
+                help="不同模型的推荐尺寸和采样参数不同，适配层已按官方手册分别处理。",
+            )
+        else:
+            picked_model = current_model
+        ai_prompt = st.text_area(
+            "AI 画面补充说明（可选）",
+            height=80,
+            key="poster_ai_prompt",
+            placeholder="例如：果园清晨、自然光、木质桌面、干净背景……",
+        )
+        st.caption(
+            f"当前图像服务：{image_provider.provider_label(IMAGE_PROVIDER)} · "
+            f"模型 {picked_model or '未指定'}{IMAGE_KEY_HINT} · "
+            f"画面比例 {poster.RATIOS[poster_platform]} · "
+            f"输出尺寸 {image_provider.resolve_size(IMAGE_PROVIDER, poster.RATIOS[poster_platform], IMAGE_SIZE, picked_model)}"
+        )
+        ai_disabled = blocked or not poster_text.strip()
+        if st.button(
+            "AI 生成广告图",
+            type="primary",
+            key="generate_ai_poster",
+            use_container_width=True,
+            disabled=ai_disabled,
+        ):
+            try:
+                with st.spinner("正在生成 AI 背景并排版，可能需要几十秒..."):
+                    background = ai_generate_image(
+                        st.session_state["product"],
+                        poster_facts,
+                        poster_platform,
+                        ai_prompt,
+                        picked_model,
+                    )
+                    result = _poster_cached(
+                        st.session_state["product"],
+                        poster_text,
+                        poster_platform,
+                        facts_tuple,
+                        template_key,
+                        poster_price.strip(),
+                        "好品山东",
+                        background=background["bytes"],
+                    )
+                st.session_state["poster_result"] = result
+                st.session_state["poster_batch"] = None
+                st.session_state["poster_ai_meta"] = {
+                    "model": background["model"],
+                    "provider": background.get("provider_label", ""),
+                }
+            except Exception as exc:
+                st.error(f"AI 生图失败：{_image_error_message(exc)}")
 
     result = st.session_state.get("poster_result")
     if result:
@@ -1607,7 +1602,8 @@ if nav == NAV_POSTER:
             ai_meta = st.session_state.get("poster_ai_meta")
             if ai_meta:
                 st.caption(
-                    f"AI 背景：{ai_meta['model']} · 图上文字由本地海报排版；AI 生图仅生成画面，请核对产品外观。"
+                    f"AI 背景：{ai_meta.get('provider') or image_provider.provider_label(IMAGE_PROVIDER)} · "
+                    f"{ai_meta['model']} · 图上文字由本地海报排版；AI 仅生成画面，请核对产品外观。"
                 )
             st.download_button(
                 "下载 PNG",
