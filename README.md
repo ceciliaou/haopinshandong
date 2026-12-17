@@ -7,6 +7,8 @@
 > 代码仓库：<https://github.com/ceciliaou/haopinshandong>
 >
 > 在线体验：<https://haopinshandong-bhfdlfwuiqdfko8sn3eafv.streamlit.app/>
+>
+> 一页式使用说明：[一页式使用说明.docx](一页式使用说明.docx)
 
 ## 运行
 
@@ -18,7 +20,7 @@ cd D:\projecttext
 打开 http://localhost:8501 。
 演示模式：http://localhost:8501/?demo=1 会自动生成一组示例，方便截图。
 
-依赖见 `requirements.txt`（`streamlit`、`openai`）。
+依赖见 `requirements.txt`（`streamlit`、`openai`、`pillow`）。
 
 ## 文件
 
