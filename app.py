@@ -22,6 +22,7 @@ import content_gaps
 import engine
 import expander
 import image_provider
+import marketing_plan
 import poster
 import prompting
 
@@ -669,6 +670,7 @@ for key, value in {
     "poster_batch": None,
     "audit_result": None,
     "gap_result": None,
+    "plan_result": None,
 }.items():
     st.session_state.setdefault(key, value)
 
@@ -786,8 +788,8 @@ block(
     """
 )
 
-NAV_OPTIONS = ["✍️ 智能生成", "📝 素材扩写", "🧭 方向补全", "🛡️ 合规预审", "📈 传播预判", "🖼️ 广告图生成", "📦 作品说明"]
-NAV_GEN, NAV_EXPAND, NAV_GAP, NAV_AUDIT, NAV_PREDICT, NAV_POSTER, NAV_ABOUT = NAV_OPTIONS
+NAV_OPTIONS = ["✍️ 智能生成", "📝 素材扩写", "🧭 方向补全", "🛡️ 合规预审", "📈 传播预判", "🎯 营销方案", "🖼️ 广告图生成", "📦 作品说明"]
+NAV_GEN, NAV_EXPAND, NAV_GAP, NAV_AUDIT, NAV_PREDICT, NAV_PLAN, NAV_POSTER, NAV_ABOUT = NAV_OPTIONS
 if "nav_target" in st.session_state:
     st.session_state["nav_control"] = st.session_state.pop("nav_target")
 nav = st.segmented_control(
@@ -947,7 +949,7 @@ if nav == NAV_AUDIT:
         render_risk_result(st.session_state["audit_result"])
 
 # ---------------------------------------------------------------------------
-# 2. 素材扩写
+# 3. 素材扩写
 # ---------------------------------------------------------------------------
 
 if nav == NAV_EXPAND:
@@ -1392,7 +1394,118 @@ if nav == NAV_PREDICT:
                 st.markdown(f"- {item}")
 
 # ---------------------------------------------------------------------------
-# 6. 广告图生成
+# 6. 营销方案
+# ---------------------------------------------------------------------------
+
+if nav == NAV_PLAN:
+    block(
+        """
+        <div class="section-kicker">MARKETING PLAN</div>
+        <div class="section-title">把产品信息变成一份可执行的营销方案</div>
+        <div class="section-desc">本地规则生成：目标、渠道组合、执行节奏、预算拆分、选题、指标和风险清单；不调用 AI，不编造事实。</div>
+        """
+    )
+    st.session_state.setdefault("plan_goal", "品牌曝光")
+    st.session_state.setdefault("plan_days", 14)
+    plan_col1, plan_col2, plan_col3 = st.columns([1.3, 1, 1])
+    with plan_col1:
+        plan_goal = st.radio(
+            "营销目标",
+            list(marketing_plan.GOALS.keys()),
+            key="plan_goal",
+            horizontal=True,
+        )
+    with plan_col2:
+        plan_days = st.selectbox(
+            "方案周期",
+            [7, 14, 30],
+            format_func=lambda value: f"{value} 天",
+            key="plan_days",
+        )
+    with plan_col3:
+        plan_budget = st.number_input(
+            "预算（元，可选）",
+            min_value=0,
+            value=0,
+            step=500,
+            key="plan_budget",
+        )
+    current_plan_platform = "全部渠道" if platform == "all" else engine.PLATFORMS[platform]["name"]
+    plan_audit = engine.audit(f"{product}\n{features}")
+    st.caption(
+        f"当前产品：{product} · 渠道：{current_plan_platform} · 素材自检：{plan_audit['score']}/100"
+        f"（{plan_audit['level_label']}） · 方案只使用当前资料，不自动补造事实。"
+    )
+    if st.button("生成营销方案", type="primary", key="run_plan", use_container_width=True):
+        st.session_state["plan_result"] = marketing_plan.generate(
+            product, features, platform, plan_goal, plan_days, int(plan_budget or 0)
+        )
+
+    plan = st.session_state.get("plan_result")
+    if not plan:
+        st.info("填写左侧产品资料，选择目标、周期和预算后，点击「生成营销方案」。")
+    else:
+        if plan.get("audit", {}).get("counts", {}).get("high", 0):
+            st.warning("当前素材含高风险词，方案中的表达需先按合规建议改写后再发布。")
+        block(
+            f"""
+            <div class="card" style="margin-bottom:14px;">
+              <div class="section-kicker">PLAN SNAPSHOT</div>
+              <div style="font-size:22px;font-weight:900;color:#0b3d5c;">{html.escape(plan['theme'])}</div>
+              <div style="color:#486581;margin-top:6px;line-height:1.7;">
+                {html.escape(plan['positioning'])}
+              </div>
+            </div>
+            """
+        )
+        plan_stat1, plan_stat2, plan_stat3, plan_stat4 = st.columns(4)
+        with plan_stat1:
+            st.metric("目标", plan["goal"])
+        with plan_stat2:
+            st.metric("周期", f"{plan['days']} 天")
+        with plan_stat3:
+            st.metric("预算", plan["budget_label"])
+        with plan_stat4:
+            st.metric("渠道", " / ".join(row["name"] for row in plan["channel_rows"]))
+        st.markdown("##### 目标人群")
+        st.write(plan["audience"])
+        st.markdown("##### 核心卖点")
+        for point in plan["points"] or ["待补充真实卖点"]:
+            st.markdown(f"- {point}")
+        st.markdown("##### 渠道组合")
+        st.markdown("| 渠道 | 角色 | 内容形式 | 预算占比 |")
+        st.markdown("| --- | --- | --- | --- |")
+        for row in plan["channel_rows"]:
+            st.markdown(f"| {row['name']} | {row['role']} | {row['content']} | {row['share']}% |")
+        st.markdown("##### 执行节奏")
+        st.markdown("| 阶段 | 时间 | 重点 |")
+        st.markdown("| --- | --- | --- |")
+        for row in plan["rhythm"]:
+            st.markdown(f"| {row['phase']} | {row['days']} | {row['focus']} |")
+        st.markdown("##### 预算拆分")
+        st.markdown("| 项目 | 占比 | 金额 |")
+        st.markdown("| --- | --- | --- |")
+        for row in plan["budget_rows"]:
+            st.markdown(f"| {row['item']} | {row['share']}% | {row['amount'] or '—'} |")
+        st.markdown("##### 内容选题")
+        for topic in plan["topics"]:
+            st.markdown(f"- {topic}")
+        st.markdown("##### 过程指标")
+        st.write("、".join(plan["kpis"]))
+        st.markdown("##### 风险与边界")
+        for risk in plan["risks"]:
+            st.markdown(f"- {risk}")
+        st.download_button(
+            "下载营销方案 Markdown",
+            data=plan["markdown"].encode("utf-8"),
+            file_name=f"{plan['product']}_营销方案.md",
+            mime="text/markdown",
+            key="download_plan",
+            use_container_width=True,
+        )
+
+# ---------------------------------------------------------------------------
+# 7. 广告图生成
 # ---------------------------------------------------------------------------
 
 if nav == NAV_POSTER:
@@ -1624,7 +1737,7 @@ if nav == NAV_POSTER:
         )
 
 # ---------------------------------------------------------------------------
-# 7. 作品说明
+# 8. 作品说明
 # ---------------------------------------------------------------------------
 
 if nav == NAV_ABOUT:

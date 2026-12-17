@@ -24,9 +24,10 @@ cd D:\projecttext
 
 | 文件 | 作用 |
 | --- | --- |
-| `app.py` | Streamlit 页面：侧边栏、主题样式、七个页签、交互 |
+| `app.py` | Streamlit 页面：侧边栏、主题样式、八个页签、交互 |
 | `engine.py` | 本地规则引擎：9 类合规词库、本地生成、传播评分 |
 | `expander.py` | 素材扩写：品类事实抽取、分品类短语库、长文结构、饱满度评估 |
+| `marketing_plan.py` | 营销方案：目标、渠道组合、执行节奏、预算拆分、选题、指标与风险 |
 | `prompting.py` | AI 提示词：system 角色、指令优先级、平台语体、正反示例、JSON 解析 |
 | `evaluation.py` | 离线评测：本地生成质量、提示词契约、解析器回归 |
 | `poster.py` | 广告图本地排版与 AI 背景合成 |
@@ -42,8 +43,9 @@ cd D:\projecttext
 3. **方向补全**：编辑产品资料和当前广告文案，扫描 29 个方向；补全句会按语义插入对应段落，生成补全文案后可直接跳转到合规预审。支持「读取侧边栏」。
 4. **合规预审**：粘贴文案，输出合规分、风险等级、命中词、原文标注和逐条建议；支持「使用侧边栏资料 / 同步到侧边栏」，并可一键「送到传播预判」。
 5. **传播预判**：七维评分、进度条、归因与优化建议。
-6. **广告图生成**：本地海报排版，文字先过合规；可调用**独立配置的图像服务**生成无文字背景，再由本地排版叠加图上文案。
-7. **作品说明**：作品简介、设计思路、传播理念、创新点、AI 工具、从对话到作品的时间线。
+6. **营销方案**：按目标、周期、预算和渠道生成目标人群、渠道组合、执行节奏、预算拆分、内容选题、过程指标与风险清单，可下载 Markdown。
+7. **广告图生成**：本地海报排版，文字先过合规；可调用**独立配置的图像服务**生成无文字背景，再由本地排版叠加图上文案。
+8. **作品说明**：作品简介、设计思路、传播理念、创新点、AI 工具、从对话到作品的时间线。
 
 ## 两种模式
 
@@ -145,8 +147,8 @@ SILICONFLOW_API_KEY = "sk-你的Key"
 
 ## 验证
 
-- `python -m py_compile app.py engine.py content.py content_gaps.py compliance.py expander.py prompting.py evaluation.py poster.py` 通过。
-- `python -m unittest discover -s tests -v`：43 项回归通过，覆盖合规、方向库、素材扩写、语义补全、提示词契约、JSON 解析、离线评测与图片供应层。
+- `python -m py_compile app.py engine.py content.py content_gaps.py compliance.py expander.py prompting.py evaluation.py poster.py marketing_plan.py` 通过。
+- `python -m unittest discover -s tests -v`：46 项回归通过，覆盖合规、方向库、素材扩写、语义补全、提示词契约、JSON 解析、离线评测、营销方案与图片供应层。
 - `python evaluation.py`：离线评测，不调用模型；输出合规率、长度率、平台语体率、多样性、提示词契约和解析器指标。
 - 无头 Edge + CDP 实际走通：素材扩写 → 送去方向补全 → 合规预审 → 传播预判；同时渲染页签。
 - 截图为项目根目录 `screenshots/` 下的 `home.png`、`expand.png`、`audit.png`、`gap.png`、`predict.png`、`about.png`。
